@@ -5,6 +5,30 @@ All notable changes to GitHuBot are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.4] — 2026-12-17
+
+A security release for dependencies and the Docker image. No code changes, no
+migrations, no new environment variables.
+
+### Security
+
+- **The Docker image runs Node.js 24.24.0**, the release of 9 December 2026 that
+  fixes seventeen advisories, among them a use-after-free in HTTP/2. The base image
+  digest now points at 24.24.0.
+- **`ws` 8.23.2** under discord.js, which stops unbounded automatic pong replies from
+  exhausting memory (GHSA-37g9-w4hg-h9qr). The override added on 2 December never
+  reached the lockfile, so frozen installs — the Docker build included — refused
+  to run; the lockfile now matches it.
+- **`semver` 7.8.6** under fastify, a ReDoS in range parsing (GHSA-rfgr-cjwv-66j6).
+- **`vite` 8.4.3** (dev only), remote code execution on a dev server exposed to the
+  network (GHSA-p4f5-76q4-ffq7). The bot does not run a Vite dev server.
+
+### Changed
+
+- Patch and minor updates within the declared ranges: fastify 5.12.9,
+  @fastify/rate-limit 11.3.0, better-sqlite3 13.2.0, postgres 3.4.11, tsx, vitest
+  and @types/node.
+
 ## [1.5.3] — 2026-11-19
 
 A security release for the Docker image. No code changes, no migrations, no new
