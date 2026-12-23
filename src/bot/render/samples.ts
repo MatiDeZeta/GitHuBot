@@ -53,6 +53,14 @@ function samplePayload(eventType: EventType, s: SampleContext): object | undefin
 					["5d6e7f8", "feat: retry failed deliveries with backoff"],
 					["4c5d6e7", "fix: keep thread names under 100 characters"],
 					["3b4c5d6", "docs: explain the language theme"],
+					["2a3b4c5", "refactor: share one channel lookup"],
+					["1f2a3b4", "test: cover a delivery without a sender"],
+					["0e1f2a3", "chore: update dependencies"],
+					["9d0e1f2", "feat: colour messages by language"],
+					["8c9d0e1", "fix: do not post draft releases"],
+					// Past the eighth, commits are folded away; a test message should show that.
+					["7b8c9d0", "perf: read the channel from cache first"],
+					["6a7b8c9", "docs: describe the delivery log"],
 				].map(([id, message]) => ({
 					id: `${id}000000000000000000000000000000000`,
 					message,

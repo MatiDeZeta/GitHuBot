@@ -22,6 +22,18 @@ export interface TemplateLink {
 	url: string;
 }
 
+/**
+ * What a cut-short body left out, folded away under `label` in detailed mode so the
+ * channel stays scannable and the detail is one click away.
+ */
+export interface TemplateMore {
+	/** Plain text; Discord does not render markdown here. */
+	label: I18nText;
+	body: I18nText | I18nText[];
+	/** Body line that stands in for the fold wherever it is not shown. */
+	standIn?: I18nText;
+}
+
 export interface TemplateImage {
 	url: string;
 	alt?: string;
@@ -46,6 +58,7 @@ export interface EventTemplate {
 	 * entry per line, so translatable lines ("…and 3 more") can sit beside raw ones.
 	 */
 	body?: I18nText | I18nText[];
+	more?: TemplateMore;
 	/**
 	 * Short facts that matter most, joined with ` · ` on one line right under the
 	 * header, e.g. `🔴 critical · CVSS 9.8`. Kept in compact mode, unlike fields.

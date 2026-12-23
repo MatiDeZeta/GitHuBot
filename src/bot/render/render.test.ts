@@ -1,3 +1,4 @@
+import { ComponentType } from "discord.js";
 import { describe, expect, it } from "vitest";
 import { EVENT_TYPES } from "../../config/events.js";
 import { resolveText } from "../../i18n/index.js";
@@ -23,14 +24,29 @@ const EN: RenderOptions = { theme: "default", mode: "detailed", locale: "en" };
 const ES: RenderOptions = { ...EN, locale: "es" };
 
 /** Every text display in the rendered message, flattened, so tests can read it. */
-function renderedText(template: EventTemplate, options: RenderOptions): string {
-	const json = JSON.stringify(renderTemplate(template, options).components.map((c) => c.toJSON()));
+function renderedText(
+	template: EventTemplate,
+	options: RenderOptions,
+	extra?: { fold?: boolean },
+): string {
+	const json = JSON.stringify(
+		renderTemplate(template, options, extra).components.map((c) => c.toJSON()),
+	);
 	const texts: string[] = [];
 	JSON.parse(json, (key, value) => {
 		if (key === "content" && typeof value === "string") texts.push(value);
 		return value;
 	});
 	return texts.join("\n");
+}
+
+/** The collapsible parts of the rendered message, as Discord receives them. */
+function folds(template: EventTemplate, options: RenderOptions, extra?: { fold?: boolean }) {
+	const [card] = renderTemplate(template, options, extra).components.map((c) => c.toJSON());
+	const children = (card as { components?: { type: number }[] }).components ?? [];
+	return children.filter((child) => child.type === ComponentType.Collapsible) as unknown as {
+		items: { label: string; components: { type: number; content: string }[] }[];
+	}[];
 }
 
 function build(event: Parameters<typeof buildEventTemplate>[0], payload: object): EventTemplate {
@@ -77,11 +93,114 @@ describe("push rendering", () => {
 		expect(text).toContain("\\<@&123");
 	});
 
-	it("translates the overflow line", () => {
-		const commits = Array.from({ length: 10 }, (_, i) => commit(`change ${i}`));
-		const template = build("push", { ref: "refs/heads/main", repository, sender, commits });
-		expect(renderedText(template, EN)).toContain("…and 2 more");
-		expect(renderedText(template, ES)).toContain("…y 2 más");
+	const pushOf = (count: number) =>
+		build("push", {
+			ref: "refs/heads/main",
+			repository,
+			sender,
+			commits: Array.from({ length: count }, (_, i) => commit(`change ${i}`)),
+		});
+
+	it("folds the commits past the eighth, with a translated label", () => {
+		const [fold, ...others] = folds(pushOf(10), EN);
+		expect(others).toEqual([]);
+		expect(fold?.items).toHaveLength(1);
+		expect(fold?.items[0]?.label).toBe("2 more commits");
+		const [content] = fold?.items[0]?.components ?? [];
+		expect(content?.type).toBe(ComponentType.TextDisplay);
+		expect(content?.content).toContain("change 8");
+		expect(content?.content).toContain("change 9");
+		expect(content?.content).not.toContain("change 7");
+
+		expect(folds(pushOf(9), EN)[0]?.items[0]?.label).toBe("1 more commit");
+		expect(folds(pushOf(10), ES)[0]?.items[0]?.label).toBe("2 commits más");
+	});
+
+	it("does not fold anything when every commit fits, or in compact mode", () => {
+		expect(folds(pushOf(8), EN)).toEqual([]);
+		expect(folds(pushOf(10), { ...EN, mode: "compact" })).toEqual([]);
+	});
+
+	it("says how many are missing instead when it may not fold", () => {
+		expect(folds(pushOf(10), EN, { fold: false })).toEqual([]);
+		expect(renderedText(pushOf(10), EN, { fold: false })).toContain("…and 2 more");
+		expect(renderedText(pushOf(10), ES, { fold: false })).toContain("…y 2 más");
+		expect(renderedText(pushOf(10), EN)).not.toContain("…and 2 more");
+	});
+
+	it("moves commits that do not fit into the fold instead of cutting a link in half", () => {
+		const name = "some-organization/a-repository-with-quite-a-long-name";
+		const url = `https://github.com/${name}`;
+		const sha = "abcdef1234567890abcdef1234567890abcdef12";
+		const template = build("push", {
+			ref: "refs/heads/main",
+			repository: { ...repository, full_name: name, html_url: url },
+			sender,
+			commits: Array.from({ length: 8 }, (_, i) => ({
+				id: sha,
+				message: `${i} ${"a subject line of normal length ".repeat(2)}`,
+				url: `${url}/commit/${sha}`,
+				author: { name: "Ada" },
+			})),
+		});
+		const visible = renderedText(template, EN, { fold: false });
+		const [fold] = folds(template, EN);
+		const folded = fold?.items[0]?.components[0]?.content ?? "";
+		const count = (text: string) =>
+			text.match(/\/commit\/[0-9a-f]{40}\) \d a subject/g)?.length ?? 0;
+
+		expect(count(folded)).toBeGreaterThan(0);
+		expect(count(visible) + count(folded)).toBe(8);
+		expect(fold?.items[0]?.label).toContain(`${count(folded)} more commit`);
+		// Every link that starts also ends.
+		for (const text of [visible, folded]) {
+			expect(text.match(/\]\(http/g)?.length).toBe(text.match(/\]\(http[^\s)]+\)/g)?.length);
+		}
+	});
+
+	it("stays inside Discord's limit of 4000 characters, mention line included", () => {
+		const long = Array.from({ length: 60 }, (_, i) => commit(`${i} ${"word ".repeat(60)}`, "Ada"));
+		const template = build("push", { ref: "refs/heads/main", repository, sender, commits: long });
+		const everything = JSON.stringify(folds(template, EN).map((fold) => fold.items[0]?.label));
+		expect(renderedText(template, EN).length + everything.length).toBeLessThanOrEqual(3800);
+	});
+});
+
+describe("release rendering", () => {
+	const release = (body: string) =>
+		build("release", {
+			action: "published",
+			repository,
+			sender,
+			release: {
+				tag_name: "v2.0.0",
+				name: "v2.0.0",
+				html_url: "https://github.com/acme/app/releases/tag/v2.0.0",
+				body,
+				author: sender,
+			},
+		});
+
+	it("folds the full notes only when the short version left something out", () => {
+		expect(folds(release("## Fixed\n- One small thing"), EN)).toEqual([]);
+
+		const long = Array.from({ length: 20 }, (_, i) => `- Item ${i} ${"detail ".repeat(12)}`);
+		const [fold] = folds(release(`## Changed\n${long.join("\n")}`), EN);
+		const text = fold?.items[0]?.components[0]?.content ?? "";
+		expect(text).toContain("Item 0");
+		expect(text.length).toBeGreaterThan(1100);
+		expect(renderedText(release(`## Changed\n${long.join("\n")}`), EN).length).toBeLessThanOrEqual(
+			3800,
+		);
+	});
+
+	it("neutralizes the folded notes like the visible ones", () => {
+		const padding = Array.from({ length: 12 }, (_, i) => `- Item ${i} ${"detail ".repeat(12)}`);
+		const body = [...padding.slice(0, 11), "- <@&123456789012345678> everyone", padding[11]];
+		const [fold] = folds(release(body.join("\n")), EN);
+		const text = fold?.items[0]?.components[0]?.content ?? "";
+		expect(text).toContain("everyone");
+		expect(text).not.toMatch(/(?<!\\)<@&123/);
 	});
 });
 

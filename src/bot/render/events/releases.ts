@@ -21,6 +21,8 @@ function extractImages(body: string | null | undefined): TemplateImage[] {
 const NOTES_MAX = 1100;
 /** A changelog bullet is a headline plus an explanation; the headline is what fits. */
 const ITEM_MAX = 170;
+/** What the fold holds; past this, the release page is the better place to read. */
+const FULL_NOTES_MAX = 2200;
 
 /** Cuts at a word, and never leaves a code span or bold run open behind it. */
 function clipText(value: string, max: number): string {
@@ -53,6 +55,7 @@ export function releaseNotes(
 	/** Version labels (tag, release name) whose heading would only repeat the title. */
 	redundant: string[] = [],
 	max = NOTES_MAX,
+	itemMax = ITEM_MAX,
 ): string | undefined {
 	if (!body?.trim()) return undefined;
 	const source = body
@@ -117,9 +120,9 @@ export function releaseNotes(
 			block.kind === "heading"
 				? `**${block.text}**`
 				: block.kind === "item"
-					? `- ${clipText(block.text, ITEM_MAX)}`
+					? `- ${clipText(block.text, itemMax)}`
 					: block.kind === "text"
-						? clipText(block.text, ITEM_MAX * 2)
+						? clipText(block.text, itemMax * 2)
 						: block.text;
 		// A blank line sets a section apart from whatever came before it.
 		const gap = block.kind === "heading" && lines.length > 0 ? 1 : 0;
@@ -187,6 +190,10 @@ export function formatRelease(payload: ReleasePayload): EventTemplate | null {
 		});
 	}
 
+	const versions = [release.tag_name, release.name ?? ""];
+	const notes = action === "deleted" ? undefined : releaseNotes(release.body, versions);
+	const full = notes && releaseNotes(release.body, versions, FULL_NOTES_MAX, FULL_NOTES_MAX);
+
 	return {
 		accent: prerelease ? "prerelease" : "release",
 		icon: "release",
@@ -196,10 +203,9 @@ export function formatRelease(payload: ReleasePayload): EventTemplate | null {
 		repoUrl: bits.repoUrl,
 		language: bits.language,
 		actor: actorBits(release.author ?? payload.sender),
-		body:
-			action === "deleted"
-				? undefined
-				: releaseNotes(release.body, [release.tag_name, release.name ?? ""]),
+		body: notes,
+		// Only when the short version really left something out.
+		more: full && full !== notes ? { label: tx("more.release"), body: full } : undefined,
 		fields,
 		images: action === "deleted" ? undefined : extractImages(release.body),
 		links: links({ label: tx("link.release"), url: release.html_url }, repositoryLink(bits)),
