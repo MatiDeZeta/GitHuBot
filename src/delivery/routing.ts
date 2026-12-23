@@ -8,6 +8,7 @@ import {
 } from "discord.js";
 import { categoryOf, type EventType } from "../config/events.js";
 import type { TrackedRepo } from "../db/types.js";
+import { fetchVisibleChannel } from "./permissions.js";
 
 /** Anything we know how to post into, once resolved. */
 export type DeliveryTarget =
@@ -29,7 +30,7 @@ export function resolveChannelId(tracked: TrackedRepo, eventType: EventType): st
 }
 
 export async function resolveTarget(client: Client, channelId: string): Promise<RouteResult> {
-	const channel = await client.channels.fetch(channelId).catch(() => null);
+	const channel = await fetchVisibleChannel(client, channelId);
 	if (!channel) return { ok: false, reason: "missing" };
 
 	if (channel.type === ChannelType.GuildForum || channel.type === ChannelType.GuildMedia) {
