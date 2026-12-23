@@ -123,6 +123,24 @@ export function isDeliveryOutcome(value: unknown): value is DeliveryOutcome {
 	return typeof value === "string" && (DELIVERY_OUTCOMES as readonly string[]).includes(value);
 }
 
+/** What an outcome amounts to: a message in Discord, a deliberate no, or a problem. */
+export type OutcomeGroup = "posted" | "skipped" | "failed" | "ping";
+
+export const OUTCOME_GROUP: Record<DeliveryOutcome, OutcomeGroup> = {
+	delivered: "posted",
+	filtered: "skipped",
+	disabled: "skipped",
+	paused: "skipped",
+	no_message: "skipped",
+	unsupported: "skipped",
+	ping: "ping",
+	bad_channel: "failed",
+	failed: "failed",
+};
+
+/** One day's deliveries, by what became of them. */
+export type DayOutcomes = Record<OutcomeGroup, number>;
+
 export interface NewDeliveryLogEntry {
 	trackingId: string;
 	deliveryId: string;
@@ -144,7 +162,10 @@ export interface DeliveryLogQuery {
 	limit: number;
 	/** Only entries older than this id, for paging backwards. */
 	before?: number;
-	outcome?: DeliveryOutcome;
+	/** Any of these; all of them when absent. */
+	outcomes?: readonly DeliveryOutcome[];
+	/** The `X-GitHub-Event` name. */
+	event?: string;
 }
 
 /** Where a change was made. */
@@ -273,22 +294,18 @@ export interface RepoRepository {
 	recordDeliveryLog(entry: NewDeliveryLogEntry): Promise<void>;
 	/** Newest first, across the given repositories. */
 	listDeliveryLog(trackingIds: string[], query: DeliveryLogQuery): Promise<DeliveryLogEntry[]>;
-	/** How many logged deliveries ended in each outcome since `since`. */
-	deliveryOutcomeCounts(
-		trackingIds: string[],
-		since: Date,
-	): Promise<Partial<Record<DeliveryOutcome, number>>>;
+	/** The event names present in the log, alphabetically, for its filter. */
+	listLoggedEvents(trackingIds: string[]): Promise<string[]>;
 	/** Deletes ledger and log rows older than `olderThan`; returns how many ledger rows went. */
 	pruneDeliveries(olderThan: Date): Promise<number>;
 	/** Updates the health counters shown by `/repo health` and `/repo list`. */
 	recordDeliveryResult(result: DeliveryResult): Promise<void>;
 	/**
-	 * Deliveries received per UTC day for each tracking id, oldest first, one
-	 * entry per day so the caller can render a fixed-width sparkline.
-	 * Counts every delivery accepted from GitHub — including ones later filtered
-	 * or disabled — so it reads as repository activity, not messages posted.
+	 * Logged deliveries per UTC day for each tracking id, oldest first, one entry per
+	 * day. Read from the log rather than the deduplication ledger, which forgets a
+	 * failed delivery so that it can be redelivered.
 	 */
-	activityByDay(trackingIds: string[], days: number): Promise<Map<string, number[]>>;
+	outcomesByDay(trackingIds: string[], days: number): Promise<Map<string, DayOutcomes[]>>;
 
 	/** Appends to the server's change history. */
 	recordAudit(entry: NewAuditEntry): Promise<void>;

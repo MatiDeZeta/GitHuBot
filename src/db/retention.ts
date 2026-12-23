@@ -2,9 +2,9 @@ import type { Logger } from "../config/logger.js";
 import type { RepoRepository } from "./types.js";
 
 /**
- * The deliveries ledger only has two readers: dedupe, which needs to outlast
- * GitHub's 3-day redelivery window, and the dashboard sparkline, which reads 7
- * days. 30 leaves a wide margin over both while keeping the table bounded.
+ * Covers the deliveries ledger, whose only reader is dedupe and which has to outlast
+ * GitHub's 3-day redelivery window, and the delivery log behind the dashboard, whose
+ * charts draw exactly this many days.
  */
 export const DELIVERY_RETENTION_DAYS = 30;
 

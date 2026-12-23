@@ -24,6 +24,8 @@ export interface DashboardSession {
 
 export const SESSION_COOKIE = "githubot_session";
 export const OAUTH_STATE_COOKIE = "githubot_oauth_state";
+/** Light or dark, only when the reader chose one. Not signed: any value but those two is ignored. */
+export const THEME_COOKIE = "githubot_theme";
 
 /**
  * Over https the `__Host-` prefix is used, which browsers only honour on a cookie

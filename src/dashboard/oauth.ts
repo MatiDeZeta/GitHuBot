@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { DashboardEnv } from "../config/env.js";
 
 /** Discord's MANAGE_GUILD bit — the same gate `/repo` uses via setDefaultMemberPermissions. */
@@ -11,6 +11,9 @@ const DISCORD_API = "https://discord.com/api/v10";
  * sign-in request — and its socket — open indefinitely.
  */
 const DISCORD_TIMEOUT_MS = 10_000;
+
+/** What Discord names itself in the `iss` it adds to every redirect back (RFC 9207). */
+export const DISCORD_ISSUER = "https://discord.com";
 
 export interface DiscordUser {
 	id: string;
@@ -31,7 +34,18 @@ export function createOAuthState(): string {
 	return randomBytes(24).toString("base64url");
 }
 
-export function authorizeUrl(env: DashboardEnv, state: string): string {
+/**
+ * PKCE: Discord hands out a token for a code only together with the verifier behind
+ * the challenge it was asked with, so a code leaked from the redirect is worthless.
+ * Derived from the state instead of stored, so it never has to leave the server.
+ */
+export function codeVerifier(state: string, masterKey: Buffer): string {
+	return createHmac("sha256", masterKey)
+		.update(`githubot:dashboard:pkce:v1:${state}`)
+		.digest("base64url");
+}
+
+export function authorizeUrl(env: DashboardEnv, state: string, verifier: string): string {
 	const params = new URLSearchParams({
 		client_id: env.DISCORD_CLIENT_ID,
 		redirect_uri: redirectUri(env),
@@ -40,12 +54,14 @@ export function authorizeUrl(env: DashboardEnv, state: string): string {
 		// Neither can read messages, post, or change anything.
 		scope: "identify guilds",
 		state,
+		code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+		code_challenge_method: "S256",
 		prompt: "none",
 	});
 	return `${DISCORD_API}/oauth2/authorize?${params.toString()}`;
 }
 
-async function exchangeCode(env: DashboardEnv, code: string): Promise<string> {
+async function exchangeCode(env: DashboardEnv, code: string, verifier: string): Promise<string> {
 	const response = await fetch(`${DISCORD_API}/oauth2/token`, {
 		method: "POST",
 		signal: AbortSignal.timeout(DISCORD_TIMEOUT_MS),
@@ -55,6 +71,7 @@ async function exchangeCode(env: DashboardEnv, code: string): Promise<string> {
 			client_secret: env.DISCORD_CLIENT_SECRET,
 			grant_type: "authorization_code",
 			code,
+			code_verifier: verifier,
 			redirect_uri: redirectUri(env),
 		}),
 	});
@@ -92,8 +109,9 @@ function avatarUrl(id: string, hash: unknown): string | null {
 export async function completeSignIn(
 	env: DashboardEnv,
 	code: string,
+	verifier: string,
 ): Promise<{ user: DiscordUser; guilds: ManageableGuild[] }> {
-	const accessToken = await exchangeCode(env, code);
+	const accessToken = await exchangeCode(env, code, verifier);
 
 	const rawUser = (await fetchJson("/users/@me", accessToken)) as Record<string, unknown>;
 	if (typeof rawUser.id !== "string" || typeof rawUser.username !== "string") {

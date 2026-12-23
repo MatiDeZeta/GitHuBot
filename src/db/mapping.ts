@@ -5,9 +5,11 @@ import { type AppLocale, isAppLocale } from "../i18n/index.js";
 import {
 	AUDIT_SOURCES,
 	type AuditEntry,
+	type DayOutcomes,
 	type DeliveryLogEntry,
 	type GuildSettings,
 	isDeliveryOutcome,
+	OUTCOME_GROUP,
 	type RepoFilters,
 	type TrackedRepo,
 } from "./types.js";
@@ -171,9 +173,24 @@ export function dayIndex(ms: number): number {
 	return Math.floor(ms / 86_400_000);
 }
 
-/** Fixed-width buckets, oldest first, zero-filled for days with no traffic. */
-export function emptyBuckets(days: number): number[] {
-	return new Array<number>(days).fill(0);
+/** One entry per day, oldest first, all zero. */
+export function emptyDays(days: number): DayOutcomes[] {
+	return Array.from({ length: days }, () => ({ posted: 0, skipped: 0, failed: 0, ping: 0 }));
+}
+
+/** Folds rows grouped by repository, day and outcome into fixed-width series. */
+export function bucketOutcomes(
+	rows: { trackingId: string; day: number; outcome: string; total: number }[],
+	trackingIds: string[],
+	days: number,
+	today: number,
+): Map<string, DayOutcomes[]> {
+	const buckets = new Map(trackingIds.map((id) => [id, emptyDays(days)]));
+	for (const row of rows) {
+		const slot = buckets.get(row.trackingId)?.[days - 1 - (today - row.day)];
+		if (slot && isDeliveryOutcome(row.outcome)) slot[OUTCOME_GROUP[row.outcome]] += row.total;
+	}
+	return buckets;
 }
 
 /** Short free text only; a long value is a bug upstream, not something to store. */

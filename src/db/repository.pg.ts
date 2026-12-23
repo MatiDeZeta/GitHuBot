@@ -2,27 +2,25 @@ import { and, count, desc, eq, gte, inArray, isNotNull, isNull, lt, or, sql } fr
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { EventType } from "../config/events.js";
 import {
+	bucketOutcomes,
 	clampError,
 	clip,
 	dayIndex,
-	emptyBuckets,
 	mapGuildRow,
 	mapRepoRow,
 	toAuditEntry,
 	toLogEntry,
 } from "./mapping.js";
 import * as schema from "./schema.pg.js";
-import {
-	type CreateTrackedRepoInput,
-	type DeliveryOutcome,
-	type DeliveryResult,
-	type GuildSettings,
-	isDeliveryOutcome,
-	type RepoFilters,
-	type RepoRepository,
-	type RepoStyleInput,
-	type RotateSecretInput,
-	type TrackedRepo,
+import type {
+	CreateTrackedRepoInput,
+	DeliveryResult,
+	GuildSettings,
+	RepoFilters,
+	RepoRepository,
+	RepoStyleInput,
+	RotateSecretInput,
+	TrackedRepo,
 } from "./types.js";
 
 /**
@@ -287,7 +285,8 @@ export function createPgRepository(db: PgDb): RepoRepository {
 					and(
 						inArray(schema.deliveryLog.trackingId, trackingIds),
 						query.before !== undefined ? lt(schema.deliveryLog.id, query.before) : undefined,
-						query.outcome ? eq(schema.deliveryLog.outcome, query.outcome) : undefined,
+						query.outcomes ? inArray(schema.deliveryLog.outcome, [...query.outcomes]) : undefined,
+						query.event ? eq(schema.deliveryLog.event, query.event) : undefined,
 					),
 				)
 				.orderBy(desc(schema.deliveryLog.id))
@@ -295,11 +294,29 @@ export function createPgRepository(db: PgDb): RepoRepository {
 			return rows.map(toLogEntry);
 		},
 
-		async deliveryOutcomeCounts(trackingIds, since) {
-			const counts: Partial<Record<DeliveryOutcome, number>> = {};
-			if (trackingIds.length === 0) return counts;
+		async listLoggedEvents(trackingIds) {
+			if (trackingIds.length === 0) return [];
 			const rows = await db
-				.select({ outcome: schema.deliveryLog.outcome, total: count() })
+				.selectDistinct({ event: schema.deliveryLog.event })
+				.from(schema.deliveryLog)
+				.where(inArray(schema.deliveryLog.trackingId, trackingIds));
+			return rows.map((row) => row.event).sort();
+		},
+
+		async outcomesByDay(trackingIds, days) {
+			if (trackingIds.length === 0 || days <= 0) return new Map();
+			const today = dayIndex(Date.now());
+			const since = new Date((today - days + 1) * 86_400_000);
+			// The UTC day as a number. A date without a zone would be read back in the
+			// server's own, which moved every bar by a day east of Greenwich.
+			const day = sql<number>`floor(extract(epoch from ${schema.deliveryLog.createdAt}) / 86400)::int`;
+			const rows = await db
+				.select({
+					trackingId: schema.deliveryLog.trackingId,
+					day,
+					outcome: schema.deliveryLog.outcome,
+					total: count(),
+				})
 				.from(schema.deliveryLog)
 				.where(
 					and(
@@ -307,39 +324,17 @@ export function createPgRepository(db: PgDb): RepoRepository {
 						gte(schema.deliveryLog.createdAt, since),
 					),
 				)
-				.groupBy(schema.deliveryLog.outcome);
-			for (const row of rows) {
-				if (isDeliveryOutcome(row.outcome)) counts[row.outcome] = Number(row.total);
-			}
-			return counts;
-		},
-
-		async activityByDay(trackingIds, days) {
-			const buckets = new Map<string, number[]>();
-			if (trackingIds.length === 0 || days <= 0) return buckets;
-			for (const id of trackingIds) buckets.set(id, emptyBuckets(days));
-
-			const today = dayIndex(Date.now());
-			const since = new Date((today - days + 1) * 86_400_000);
-			// createdAt is a timestamptz here, so bucket with date_trunc.
-			const day = sql<string>`date_trunc('day', ${schema.deliveries.createdAt} at time zone 'UTC')`;
-			const rows = await db
-				.select({ trackingId: schema.deliveries.trackingId, day, total: count() })
-				.from(schema.deliveries)
-				.where(
-					and(
-						inArray(schema.deliveries.trackingId, trackingIds),
-						gte(schema.deliveries.createdAt, since),
-					),
-				)
-				.groupBy(schema.deliveries.trackingId, day);
-
-			for (const row of rows) {
-				const slot = buckets.get(row.trackingId);
-				const offset = days - 1 - (today - dayIndex(new Date(row.day).getTime()));
-				if (slot && offset >= 0 && offset < days) slot[offset] = Number(row.total);
-			}
-			return buckets;
+				.groupBy(schema.deliveryLog.trackingId, day, schema.deliveryLog.outcome);
+			return bucketOutcomes(
+				rows.map((row) => ({
+					...row,
+					day: Number(row.day),
+					total: Number(row.total),
+				})),
+				trackingIds,
+				days,
+				today,
+			);
 		},
 
 		async recordDeliveryResult(result: DeliveryResult) {
