@@ -37,16 +37,16 @@
 		"zod": "^4.6.7"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.6.4",
-		"@primer/octicons": "19.38.0",
+		"@biomejs/biome": "2.6.11",
+		"@primer/octicons": "19.44.0",
 		"@resvg/resvg-wasm": "2.6.2",
 		"@types/better-sqlite3": "^9.6.0",
 		"@types/node": "^24.19.5",
 		"drizzle-kit": "^0.31.11",
-		"linguist-languages": "9.5.0",
+		"linguist-languages": "9.6.0",
 		"tsx": "^4.23.16",
-		"typescript": "^7.0.2",
-		"vite": "^8.4.3",
+		"typescript": "^7.1.2",
+		"vite": "^8.4.4",
 		"vitest": "^5.1.2"
 	}
 }
