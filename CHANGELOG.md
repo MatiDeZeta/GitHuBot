@@ -673,7 +673,8 @@ verified byte-identical to `@esbuild/linux-x64`. Then hardened the pipeline:
   Components V2 changelog messages, AES-256-GCM encrypted webhook secrets,
   signature verification, delivery deduplication, SQLite and Postgres support.
 
-[Unreleased]: https://github.com/MatiDeZeta/GitHuBot/compare/v1.5.3...HEAD
+[Unreleased]: https://github.com/MatiDeZeta/GitHuBot/compare/v1.5.4...HEAD
+[1.5.4]: https://github.com/MatiDeZeta/GitHuBot/releases/tag/v1.5.4
 [1.5.3]: https://github.com/MatiDeZeta/GitHuBot/releases/tag/v1.5.3
 [1.5.2]: https://github.com/MatiDeZeta/GitHuBot/releases/tag/v1.5.2
 [1.5.1]: https://github.com/MatiDeZeta/GitHuBot/releases/tag/v1.5.1
