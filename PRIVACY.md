@@ -69,7 +69,8 @@ and servers, and is then dropped — it is never stored. Nothing about the sessi
 kept on the server: a signed cookie in the user's own browser holds their Discord user
 ID, username, avatar URL, the servers (ID and name) where they manage the bot, and an
 anti-forgery token. It expires after `DASHBOARD_SESSION_HOURS` (12 by default) or on
-sign-out. The pages load nothing from third parties except the signed-in user's and
+sign-out. Choosing a light or dark theme sets a second cookie, `githubot_theme`, which
+holds only that word, lasts a year, and is removed by choosing **System** again. The pages load nothing from third parties except the signed-in user's and
 their servers' images from Discord's CDN.
 
 Changes made in the dashboard are stored exactly as the same change made with `/repo`

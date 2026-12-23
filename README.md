@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square" alt="MIT"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-1.5.4-8b5cf6?style=flat-square" alt="Version"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-1.6.0-8b5cf6?style=flat-square" alt="Version"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-24_LTS-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node"></a>
   <a href="https://discord.js.org/"><img src="https://img.shields.io/badge/discord.js-v14-5865F2?style=flat-square&logo=discord&logoColor=white" alt="discord.js"></a>
   <a href="https://pnpm.io/"><img src="https://img.shields.io/badge/pnpm-11-F69220?style=flat-square&logo=pnpm&logoColor=white" alt="pnpm"></a>
@@ -191,7 +191,7 @@ Branch rules apply to any event whose payload names a branch: pushes, branch/tag
 
 Resolution order: the repository's own style → the server default → `DEFAULT_THEME` / `DEFAULT_DISPLAY_MODE`. Choose **Server default** in `/repo style` to go back to following the server.
 
-**Density** — `/repo style owner/repo mode:<detailed\|compact>`. Detailed shows avatars, quoted bodies, labelled fields, media galleries and relative timestamps; compact is one line plus link buttons.
+**Density** — `/repo style owner/repo mode:<detailed\|compact>`. Detailed shows avatars, quoted bodies, labelled fields, media galleries and relative timestamps; compact is one line plus link buttons. In detailed messages the commits past the eighth and long release notes fold into a part readers can open.
 
 **Icons** — GitHuBot ships GitHub's own [Octicons](https://primer.style/octicons) as coloured icons (merge, PR, CI status, severity …). Upload them once as the bot's application emojis and it uses them everywhere instead of Unicode:
 
@@ -326,13 +326,16 @@ account may sign in at all.
 
 What it can do, per server:
 
-- **Overview** — delivered, failed and skipped totals for the last 7 days, a 30-day
-  activity chart, the repositories that need attention and the latest deliveries.
+- **Overview** — one sentence saying whether everything is posting, what needs
+  attention with the action that fixes it, and 30 days of posted, skipped and failed
+  deliveries as a chart or a table.
 - **Repositories** — search and filter the list, **add** a repository (the webhook
   secret is shown once, exactly as `/repo add` does) and **remove** one.
-- **Per repository** — events, filters, the default channel with per-category channels
-  and role mentions, appearance with a live message preview, webhook setup with
-  reveal/rotate secret, pause/resume, send a test message, and the delivery log.
+- **Per repository** — where deliveries stop on their way from GitHub to Discord, and
+  why; events, filters, the default channel with per-category channels and role
+  mentions, appearance with a live message preview, webhook setup with reveal/rotate
+  secret, pause/resume, send a test message, and the delivery log.
+- **Deliveries** — everything GitHub sent, filtered by outcome, event and repository.
 - **History** — who changed what and when, whether from the dashboard or with `/repo`.
   It records the person, the change and the repository, never a secret, for 90 days.
 - **Server settings** — default theme, density, language and the failure-alert channel.
@@ -347,8 +350,9 @@ only ever returned in answer to a form submission, never in a page you can link 
 reload.
 
 It is server-rendered with no build step and no CDN: one small script and one
-stylesheet, both served by the bot itself, so the project gains no dependency. Dark
-and light themes follow your system, and the layout works on a phone.
+stylesheet, both served by the bot itself, so the project gains no dependency. Every
+page also works with scripting off. The theme follows your system unless you pick light
+or dark in the account menu, and the layout works on a phone.
 
 ---
 
@@ -428,6 +432,7 @@ Version-specific notes are in [`CHANGELOG.md`](CHANGELOG.md).
 | `401` on deliveries | Secret mismatch — run `/repo regenerate-secret` and update GitHub |
 | `404` on deliveries | Stale Payload URL — re-copy it from `/repo webhook-info` |
 | Message never posts | Bot needs **View Channel** and **Send Messages**; `/repo test` will surface the exact error. Once fixed, use **Redeliver** on GitHub to post the missed event |
+| A channel is missing from the dashboard's pickers | The bot cannot see it. Give it **View Channel** there; Discord hides the names of such channels from bots |
 | "GitHub reports a different repository" | The repository was renamed or transferred (messages still post; only the name GitHuBot shows is stale), or the webhook was added to another repository — delete it there |
 | No alert when a repo breaks | Set an alert channel with `/repo alerts` |
 | Data lost on redeploy | Mount SQLite under `/app/data` and set `DATABASE_URL` to match |

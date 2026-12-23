@@ -1,6 +1,6 @@
 {
 	"name": "githubot",
-	"version": "1.5.4",
+	"version": "1.6.0",
 	"description": "Beautiful Discord changelog messages for GitHub activity — zero GitHub credentials required",
 	"type": "module",
 	"private": true,

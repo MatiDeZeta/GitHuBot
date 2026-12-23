@@ -68,8 +68,9 @@ accepts browser traffic, so it is deliberately narrow:
 - **Channels and roles must belong to the server being edited.** An id from another
   server is refused, so the dashboard cannot be used to post into a server the user
   does not manage.
-- **Channels the signed-in member cannot see are neither listed nor accepted.** Manage
-  Server does not grant access to private channels, so the dashboard does not either.
+- **Channels the signed-in member cannot see are neither listed, named nor accepted.**
+  Manage Server does not grant access to private channels, so the dashboard does not
+  either: a repository that posts to one shows "a private channel".
 - **Cross-site POSTs are refused before the form token is looked at**, using the
   browser's `Sec-Fetch-Site` header, or `Origin` where that is absent.
 - **Secrets are returned only in answer to a POST** carrying the session's form token
@@ -92,13 +93,19 @@ accepts browser traffic, so it is deliberately narrow:
   so one server's admin cannot grow the database without bound.
 - **CSRF is checked on every action** with a per-session token compared in constant
   time, and the OAuth `state` parameter is checked the same way to prevent login CSRF.
+- **Sign-in uses PKCE (S256)**, so an authorization code that leaks from the redirect
+  cannot be exchanged by anyone else. The verifier is derived from the `state` with a key
+  from `MASTER_KEY` and never leaves the server. The `iss` parameter Discord adds to the
+  redirect must name Discord when it is present (RFC 9207).
 - **All rendered values are HTML-escaped**, including `lastError`, which can carry
   attacker-influenced repository text.
 - **Nothing inline is allowed.** The pages load one script and one stylesheet, both
   from the bot's own origin, and carry no inline script, handler or `style` attribute,
   so they are served under `default-src 'none'; script-src 'self'; style-src 'self'` —
   an escaping mistake could not execute or restyle anything even if one slipped
-  through. Avatars from `cdn.discordapp.com` are the only cross-origin load.
+  through. `require-trusted-types-for 'script'` with `trusted-types 'none'` closes the
+  same door for the page's own script: the browser refuses to let it turn a string into
+  markup, and it never tries to. Avatars from `cdn.discordapp.com` are the only cross-origin load.
   Alongside it: `frame-ancestors 'none'` and `X-Frame-Options: DENY`
   (clickjacking), `form-action 'self'`, `base-uri 'none'`, `nosniff`,
   `Referrer-Policy: no-referrer`, `Cross-Origin-Opener/Resource-Policy: same-origin`,
