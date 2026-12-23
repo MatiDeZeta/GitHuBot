@@ -192,7 +192,7 @@ describe("delivery log", () => {
 
 	const entry = (
 		trackingId: string,
-		outcome: "delivered" | "failed" | "filtered",
+		outcome: "delivered" | "failed" | "filtered" | "bad_channel",
 		event = "push",
 	) =>
 		db.repository.recordDeliveryLog({
@@ -255,23 +255,26 @@ describe("delivery log", () => {
 		expect(second.length).toBe(2);
 		expect(second[0]?.id).toBeLessThan(first[1]?.id ?? 0);
 
-		const failed = await db.repository.listDeliveryLog(["t1"], { limit: 10, outcome: "failed" });
+		const failed = await db.repository.listDeliveryLog(["t1"], { limit: 10, outcomes: ["failed"] });
 		expect(failed.map((row) => row.outcome)).toEqual(["failed", "failed"]);
 	});
 
-	it("counts outcomes since a point in time", async () => {
-		await entry("t1", "delivered");
-		await entry("t1", "delivered");
-		await entry("t2", "filtered");
-		await entry("t3", "failed");
+	it("filters by several outcomes and by event, and lists the events there are", async () => {
+		await entry("t1", "delivered", "push");
+		await entry("t1", "bad_channel", "issues");
+		await entry("t1", "failed", "push");
+		await entry("t2", "delivered", "star");
 
-		expect(await db.repository.deliveryOutcomeCounts(["t1", "t2"], new Date(0))).toEqual({
-			delivered: 2,
-			filtered: 1,
+		const problems = await db.repository.listDeliveryLog(["t1"], {
+			limit: 10,
+			outcomes: ["failed", "bad_channel"],
 		});
-		expect(
-			await db.repository.deliveryOutcomeCounts(["t1"], new Date(Date.now() + 60_000)),
-		).toEqual({});
+		expect(problems.map((row) => row.outcome)).toEqual(["failed", "bad_channel"]);
+		const pushes = await db.repository.listDeliveryLog(["t1"], { limit: 10, event: "push" });
+		expect(pushes.map((row) => row.outcome)).toEqual(["failed", "delivered"]);
+
+		expect(await db.repository.listLoggedEvents(["t1"])).toEqual(["issues", "push"]);
+		expect(await db.repository.listLoggedEvents([])).toEqual([]);
 	});
 
 	it("clamps an oversized detail", async () => {

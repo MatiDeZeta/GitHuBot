@@ -1,4 +1,10 @@
-import { type Client, type MessageCreateOptions, TextDisplayBuilder } from "discord.js";
+import {
+	type Client,
+	DiscordAPIError,
+	type MessageCreateOptions,
+	RESTJSONErrorCodes,
+	TextDisplayBuilder,
+} from "discord.js";
 import { plainText } from "../bot/render/blocks.js";
 import { buildEventTemplate } from "../bot/render/events/index.js";
 import { type RenderOptions, renderTemplate } from "../bot/render/render.js";
@@ -96,23 +102,34 @@ export async function deliverTemplate(
 		return { status: "bad_channel", channelId };
 	}
 
-	const rendered = renderTemplate(template, options);
 	const mentions = planMentions(tracked, eventType);
-	const components = mentions.line
-		? [new TextDisplayBuilder().setContent(mentions.line), ...rendered.components]
-		: rendered.components;
-
-	const message: MessageCreateOptions = {
-		components,
-		flags: rendered.flags,
-		allowedMentions: mentions.allowedMentions,
+	const compose = (fold: boolean): MessageCreateOptions => {
+		const rendered = renderTemplate(template, options, { fold });
+		return {
+			components: mentions.line
+				? [new TextDisplayBuilder().setContent(mentions.line), ...rendered.components]
+				: rendered.components,
+			flags: rendered.flags,
+			allowedMentions: mentions.allowedMentions,
+		};
 	};
 
 	// Thread names are plain text, so markdown escapes and code ticks would show literally.
 	const threadName = plainText(`${resolveText(options.locale, template.title)} · ${template.repo}`);
 
 	try {
-		await send(route.target, message, threadName);
+		try {
+			await send(route.target, compose(true), threadName);
+		} catch (err) {
+			// The fold is the newest thing in the message, so it is the first suspect when
+			// Discord calls the message invalid. Nothing was posted: try once without it.
+			if (!template.more || !isInvalidMessage(err)) throw err;
+			ctx.logger.warn(
+				{ err, eventType, channelId },
+				"Discord refused the message; sending it unfolded",
+			);
+			await send(route.target, compose(false), threadName);
+		}
 	} catch (err) {
 		const error = err instanceof Error ? err.message : String(err);
 		ctx.logger.error({ err, eventType, channelId }, "Failed to deliver to Discord");
@@ -131,4 +148,10 @@ export async function deliverTemplate(
 	});
 	metrics.recordDelivered(eventType, `${tracked.owner}/${tracked.repo}`, tracked.guildId);
 	return { status: "delivered" };
+}
+
+function isInvalidMessage(err: unknown): boolean {
+	return (
+		err instanceof DiscordAPIError && err.code === RESTJSONErrorCodes.InvalidFormBodyOrContentType
+	);
 }

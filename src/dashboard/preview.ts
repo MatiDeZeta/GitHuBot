@@ -5,10 +5,8 @@ import { resolveAccent } from "../bot/render/theme.js";
 import { type I18nText, resolveText } from "../i18n/index.js";
 import { escapeHtml } from "./html.js";
 
-/** A merge and a failed run: how the theme tells good news from bad. */
-const PREVIEW_EVENTS = ["pull_request", "workflow_run"] as const;
-
-const BODY_LIMIT = 260;
+/** The everyday message, then a merge and a failed run: good news against bad. */
+const PREVIEW_EVENTS = ["push", "pull_request", "workflow_run"] as const;
 
 /**
  * Sample messages drawn the way Discord lays them out, so a theme or density can
@@ -16,9 +14,11 @@ const BODY_LIMIT = 260;
  * use; only the final Discord-components step is replaced by HTML.
  */
 export function previewMessages(options: RenderOptions, repo: string, login: string): string {
-	const cards = PREVIEW_EVENTS.map((event) =>
-		card(sampleTemplate(event, repo, `https://github.com/${repo}`, { login }), options),
-	).join("");
+	const cards = PREVIEW_EVENTS.map((event) => {
+		const sample = sampleTemplate(event, repo, `https://github.com/${repo}`, { login });
+		// The first badge says "test message", which goes without saying in a preview.
+		return card({ ...sample, badge: sample.badge?.slice(1) }, options);
+	}).join("");
 	return `<div class="msgs">${cards}</div>`;
 }
 
@@ -35,9 +35,9 @@ function card(template: EventTemplate, options: RenderOptions): string {
 		...(template.badge ?? []).map((part) => markdown(text(part))),
 	].join(" · ");
 
-	const body = template.body
-		? (Array.isArray(template.body) ? template.body : [template.body]).map(text).join("\n")
-		: "";
+	const lines = (value: I18nText | I18nText[] | undefined) =>
+		[value ?? []].flat().map(text).join("\n");
+	const body = lines(template.body);
 	const fields = (template.fields ?? []).filter((field) => detailed || !field.secondary);
 
 	return `<div class="msg">
@@ -46,7 +46,8 @@ function card(template: EventTemplate, options: RenderOptions): string {
 			<div class="ti">${markdown(text(template.title))}</div>
 			${template.subtitle ? `<div>${markdown(text(template.subtitle))}</div>` : ""}
 			<div class="mt">${meta}</div>
-			${detailed && body ? `<div>${markdown(clip(body))}</div>` : ""}
+			${detailed && body ? `<div>${markdown(body)}</div>` : ""}
+			${detailed && template.more ? `<details class="fold"><summary>${escapeHtml(text(template.more.label))}</summary><div>${markdown(lines(template.more.body))}</div></details>` : ""}
 			${
 				detailed && fields.length > 0
 					? `<div class="fl">${fields
@@ -72,10 +73,6 @@ function card(template: EventTemplate, options: RenderOptions): string {
 
 function hex(color: number): string {
 	return `#${(color & 0xffffff).toString(16).padStart(6, "0")}`;
-}
-
-function clip(value: string): string {
-	return value.length > BODY_LIMIT ? `${value.slice(0, BODY_LIMIT - 1)}…` : value;
 }
 
 /**

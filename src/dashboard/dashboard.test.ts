@@ -1,16 +1,17 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChannelType, type Client } from "discord.js";
 import type { FastifyInstance } from "fastify";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadEnv, resetEnvCache } from "../config/env.js";
 import { DEFAULT_ENABLED_EVENTS } from "../config/events.js";
 import { createLogger } from "../config/logger.js";
 import { encryptSecret, parseMasterKey } from "../crypto/secrets.js";
 import { createDb, type DbHandle, migrate } from "../db/index.js";
 import { createServer, type ServerContext } from "../server/app.js";
+import { ASSETS } from "./assets.js";
 import { resetPermissionCache } from "./directory.js";
 import {
 	cookieName,
@@ -19,8 +20,10 @@ import {
 	decodeSession,
 	encodeSession,
 	fitCookieBudget,
+	OAUTH_STATE_COOKIE,
 	readCookie,
 	SESSION_COOKIE,
+	THEME_COOKIE,
 } from "./session.js";
 
 // DASHBOARD_BASE_URL is https in these tests, so the cookie carries the __Host- prefix.
@@ -383,6 +386,83 @@ describe("dashboard routes", () => {
 		expect(cookie).toContain("Secure");
 	});
 
+	describe("the redirect back from Discord", () => {
+		const STATE_COOKIE = cookieName(OAUTH_STATE_COOKIE, true);
+
+		/** Starts a sign-in and returns what Discord would be sent. */
+		async function start() {
+			const res = await app.inject({ method: "GET", url: "/dashboard/login" });
+			const params = new URL(String(res.headers.location)).searchParams;
+			return { state: params.get("state") ?? "", challenge: params.get("code_challenge"), params };
+		}
+		const back = (state: string, query: Record<string, string>) =>
+			app.inject({
+				method: "GET",
+				url: `/dashboard/auth/callback?${new URLSearchParams({ state, ...query })}`,
+				headers: { cookie: `${STATE_COOKIE}=${state}` },
+			});
+
+		afterEach(() => vi.unstubAllGlobals());
+
+		it("asks for a code only the holder of the verifier can use", async () => {
+			const exchanged: URLSearchParams[] = [];
+			vi.stubGlobal("fetch", async (url: string, init: { body?: URLSearchParams }) => {
+				if (url.endsWith("/oauth2/token")) {
+					exchanged.push(init.body ?? new URLSearchParams());
+					return Response.json({ access_token: "token" });
+				}
+				if (url.endsWith("/users/@me")) return Response.json({ id: "1", username: "ada" });
+				return Response.json([{ id: GUILD, name: "Acme", permissions: "32" }]);
+			});
+			app = await build(DASHBOARD_ENV);
+			const { state, challenge, params } = await start();
+			expect(params.get("code_challenge_method")).toBe("S256");
+
+			const res = await back(state, { code: "abc", iss: "https://discord.com" });
+			expect(res.statusCode).toBe(302);
+			expect(res.headers.location).toBe("/dashboard");
+			const cookies = String(res.headers["set-cookie"]);
+			const signedIn = /__Host-githubot_session=([^;]+)/.exec(cookies)?.[1] ?? "";
+			expect(decodeSession(signedIn, masterKey)?.guildIds).toEqual([GUILD]);
+
+			const verifier = exchanged[0]?.get("code_verifier") ?? "";
+			expect(verifier.length).toBeGreaterThanOrEqual(43);
+			expect(createHash("sha256").update(verifier).digest("base64url")).toBe(challenge);
+			// The browser saw the state and the challenge, never the verifier.
+			expect(cookies).not.toContain(verifier);
+
+			const second = await start();
+			expect(second.challenge).not.toBe(challenge);
+		});
+
+		it("refuses an answer that names another issuer", async () => {
+			const asked = vi.fn();
+			vi.stubGlobal("fetch", asked);
+			app = await build(DASHBOARD_ENV);
+			const { state } = await start();
+			const res = await back(state, { code: "abc", iss: "https://evil.example" });
+			expect(res.statusCode).toBe(400);
+			expect(asked).not.toHaveBeenCalled();
+		});
+
+		it("returns to the sign-in page when the person cancels", async () => {
+			app = await build(DASHBOARD_ENV);
+			const { state } = await start();
+			const res = await back(state, { error: "access_denied", iss: "https://discord.com" });
+			expect(res.headers.location).toBe("/dashboard?notice=cancelled");
+			const page = await app.inject({ method: "GET", url: "/dashboard?notice=cancelled" });
+			expect(page.body).toContain("Sign-in was cancelled");
+
+			expect((await back(state, { error: "server_error" })).statusCode).toBe(400);
+			// Only an answer to a sign-in started here gets that far.
+			const forged = await app.inject({
+				method: "GET",
+				url: "/dashboard/auth/callback?error=access_denied&state=made-up",
+			});
+			expect(forged.statusCode).toBe(400);
+		});
+	});
+
 	it("refuses a pause without a valid CSRF token", async () => {
 		app = await build(DASHBOARD_ENV);
 		const res = await app.inject({
@@ -498,6 +578,10 @@ describe("dashboard routes", () => {
 		expect(csp).not.toContain("unsafe-eval");
 		expect(csp).toContain("frame-ancestors 'none'");
 		expect(csp).toContain("form-action 'self'");
+		// No policy may be created, so no script here can turn a string into markup.
+		expect(csp).toContain("require-trusted-types-for 'script'");
+		expect(csp).toContain("trusted-types 'none'");
+		expect(String(res.headers["permissions-policy"])).not.toContain("interest-cohort");
 		expect(res.headers["x-content-type-options"]).toBe("nosniff");
 		expect(res.headers["x-frame-options"]).toBe("DENY");
 		expect(res.headers["referrer-policy"]).toBe("no-referrer");
@@ -677,6 +761,7 @@ describe("dashboard routes", () => {
 				`/dashboard/g/${GUILD}/repos`,
 				`/dashboard/g/${GUILD}/repos/new`,
 				`/dashboard/g/${GUILD}/activity`,
+				`/dashboard/g/${GUILD}/history`,
 				`/dashboard/g/${GUILD}/settings`,
 				repoUrl,
 				...["events", "filters", "routing", "appearance", "webhook", "deliveries"].map(
@@ -1062,8 +1147,10 @@ describe("dashboard routes", () => {
 			expect(all.body).toContain("&lt;img src=x");
 
 			const failed = await get(`${repoUrl}?tab=deliveries&outcome=failed`);
-			expect(failed.body).toContain("issues");
-			expect(failed.body).not.toContain("pull_request");
+			// Only the rows: the event filter above them still offers every logged event.
+			const rows = /<tbody>[\s\S]*<\/tbody>/.exec(failed.body)?.[0] ?? "";
+			expect(rows).toContain("issues");
+			expect(rows).not.toContain("pull_request");
 
 			const server = await get(`/dashboard/g/${GUILD}/activity`);
 			expect(server.body).toContain("acme/app");
@@ -1116,8 +1203,209 @@ describe("dashboard routes", () => {
 			app = await build(DASHBOARD_ENV);
 			const hit = await get(`/dashboard/g/${GUILD}/repos?q=acme`);
 			const miss = await get(`/dashboard/g/${GUILD}/repos?q=zzz`);
-			expect(hit.body).toMatch(/<tr data-row [^>]*data-status="ok">/);
+			expect(hit.body).toMatch(/<tr data-row [^>]*data-status="waiting">/);
 			expect(miss.body).toMatch(/<tr data-row [^>]*class="hidden">/);
+		});
+
+		it("needs no way to turn a string into markup in its script", () => {
+			// Trusted Types would block these; the page must not depend on them either.
+			expect(ASSETS.js.body).not.toMatch(
+				/innerHTML|outerHTML|insertAdjacentHTML|DOMParser|document\.write|\beval\b|new Function/,
+			);
+		});
+
+		it("answers an unknown address and a flood of requests with a page", async () => {
+			app = await build(DASHBOARD_ENV);
+			const missing = await get(`/dashboard/g/${GUILD}/nope`);
+			expect(missing.statusCode).toBe(404);
+			expect(String(missing.headers["content-type"])).toContain("text/html");
+			expect(missing.body).toContain("<h1");
+
+			let last = await get("/dashboard/login");
+			for (let i = 0; i < 100 && last.statusCode !== 429; i++) last = await get("/dashboard/login");
+			expect(last.statusCode).toBe(429);
+			expect(String(last.headers["content-type"])).toContain("text/html");
+			expect(last.headers["retry-after"]).toBeDefined();
+			expect(last.body).toContain("Too many requests");
+			// The policy that protects every other page protects this one.
+			expect(String(last.headers["content-security-policy"])).toContain("script-src 'self'");
+		});
+
+		it("still serves the stylesheet to someone who sent too many requests", async () => {
+			app = await build(DASHBOARD_ENV);
+			let page = await get("/dashboard");
+			for (let i = 0; i < 1000 && page.statusCode !== 429; i++) page = await get("/dashboard");
+			expect(page.statusCode).toBe(429);
+			expect((await get(ASSETS.css.path)).statusCode).toBe(200);
+			expect((await get("/dashboard")).statusCode).toBe(429);
+		});
+
+		it("does not leak what broke when a page fails", async () => {
+			app = await build({ ...DASHBOARD_ENV, LOG_LEVEL: "fatal" });
+			const listRepos = vi
+				.spyOn(db.repository, "listRepos")
+				.mockRejectedValue(new Error("connection to 10.0.0.5 refused"));
+			const res = await get(`/dashboard/g/${GUILD}`);
+			listRepos.mockRestore();
+			expect(res.statusCode).toBe(500);
+			expect(String(res.headers["content-type"])).toContain("text/html");
+			expect(res.body).not.toContain("10.0.0.5");
+		});
+
+		describe("theme", () => {
+			const THEME = cookieName(THEME_COOKIE, true);
+			const themed = (value: string) =>
+				app.inject({
+					method: "GET",
+					url: `/dashboard/g/${GUILD}`,
+					headers: { cookie: `${cookie}; ${THEME}=${value}` },
+				});
+
+			it("follows the system until one is chosen, then remembers it", async () => {
+				app = await build(DASHBOARD_ENV);
+				expect((await get(`/dashboard/g/${GUILD}`)).body).not.toMatch(/<html[^>]*data-theme/);
+
+				const res = await post("/dashboard/theme", [
+					["theme", "light"],
+					["back", `/dashboard/g/${GUILD}/repos?q=acme`],
+				]);
+				expect(res.statusCode).toBe(302);
+				expect(res.headers.location).toBe(`/dashboard/g/${GUILD}/repos?q=acme`);
+				expect(String(res.headers["set-cookie"])).toContain(`${THEME}=light`);
+				expect(String(res.headers["set-cookie"])).toContain("HttpOnly");
+				expect((await themed("light")).body).toMatch(/<html[^>]*data-theme="light"/);
+
+				const reset = await post("/dashboard/theme", [["theme", "system"]]);
+				expect(String(reset.headers["set-cookie"])).toContain("Max-Age=0");
+			});
+
+			it("ignores a value it did not set", async () => {
+				app = await build(DASHBOARD_ENV);
+				const page = await themed("%22%3E%3Cscript%3E");
+				expect(page.body).not.toMatch(/<html[^>]*data-theme/);
+				const res = await post("/dashboard/theme", [["theme", "hotdog"]]);
+				expect(String(res.headers["set-cookie"])).not.toContain("hotdog");
+			});
+
+			it("only ever returns to this dashboard", async () => {
+				app = await build(DASHBOARD_ENV);
+				for (const target of [
+					"https://evil.example",
+					"//evil.example",
+					"/dashboard.evil.example",
+					"/dashboard@evil.example",
+					"/dashboard/\\evil.example",
+					"/dashboard/x\r\nset-cookie: a=b",
+					"/webhooks/github/x",
+				]) {
+					const res = await post("/dashboard/theme", [
+						["theme", "dark"],
+						["back", target],
+					]);
+					expect(res.headers.location, target).toBe("/dashboard");
+				}
+			});
+
+			it("takes a change only with the form token", async () => {
+				app = await build(DASHBOARD_ENV);
+				const res = await app.inject({
+					method: "POST",
+					url: "/dashboard/theme",
+					headers: { cookie, ...FORM },
+					payload: "csrf=guess&theme=dark",
+				});
+				expect(res.statusCode).toBe(403);
+				expect(res.headers["set-cookie"]).toBeUndefined();
+			});
+		});
+
+		it("shows how to connect a repository GitHub has not sent anything from", async () => {
+			app = await build(DASHBOARD_ENV);
+			const before = await get(repoUrl);
+			expect(before.body).toContain("Finish connecting acme/app");
+			await db.repository.recordDeliveryLog({
+				trackingId: "track-1",
+				deliveryId: "p-1",
+				event: "ping",
+				action: null,
+				outcome: "ping",
+				detail: null,
+			});
+			expect((await get(repoUrl)).body).not.toContain("Finish connecting");
+		});
+
+		it("does not name a channel the signed-in member cannot see", async () => {
+			app = await build(DASHBOARD_ENV, fakeDiscord({ hidden: [CHANNEL] }));
+			for (const url of [
+				`/dashboard/g/${GUILD}`,
+				`/dashboard/g/${GUILD}/repos`,
+				repoUrl,
+				`${repoUrl}?tab=routing`,
+			]) {
+				const res = await get(url);
+				expect(res.statusCode, url).toBe(200);
+				expect(res.body, url).not.toContain("changelog");
+			}
+		});
+
+		it("filters the server's deliveries by repository, event and outcome", async () => {
+			await db.repository.addRepo({
+				guildId: GUILD,
+				owner: "acme",
+				repo: "website",
+				channelId: CHANNEL,
+				trackingId: "track-3",
+				encryptedSecret: encryptSecret("s", masterKey),
+				enabledEvents: [...DEFAULT_ENABLED_EVENTS],
+			});
+			const log = (trackingId: string, event: string, outcome: "delivered" | "failed") =>
+				db.repository.recordDeliveryLog({
+					trackingId,
+					deliveryId: randomBytes(8).toString("hex"),
+					event,
+					action: `${event}_${outcome}`,
+					outcome,
+					detail: null,
+				});
+			await log("track-1", "push", "delivered");
+			await log("track-1", "issues", "failed");
+			await log("track-3", "release", "delivered");
+
+			app = await build(DASHBOARD_ENV);
+			const shown = async (query: string) => {
+				const { body } = await get(`/dashboard/g/${GUILD}/activity?${query}`);
+				return ["push_delivered", "issues_failed", "release_delivered"].filter((action) =>
+					body.includes(action),
+				);
+			};
+			expect(await shown("")).toHaveLength(3);
+			expect(await shown("repo=Acme/Website")).toEqual(["release_delivered"]);
+			expect(await shown("event=push")).toEqual(["push_delivered"]);
+			expect(await shown("outcome=failed")).toEqual(["issues_failed"]);
+			expect(await shown("repo=acme/app&event=push&outcome=failed")).toEqual([]);
+			// Values that are not among the choices filter nothing, and reach no lookup.
+			expect(await shown("outcome=constructor&event=nope&repo=other/thing")).toHaveLength(3);
+		});
+
+		it("pages through the history", async () => {
+			for (let i = 0; i < 60; i++) {
+				await db.repository.recordAudit({
+					guildId: GUILD,
+					userId: "1",
+					username: `person-${String(i).padStart(2, "0")}`,
+					source: "dashboard",
+					action: "repo.paused",
+					target: "acme/app",
+					detail: null,
+				});
+			}
+			app = await build(DASHBOARD_ENV);
+			const first = await get(`/dashboard/g/${GUILD}/history`);
+			expect(first.body).toContain("person-59");
+			expect(first.body).not.toContain("person-00");
+			const older = /href="([^"]*history\?before=\d+)"/.exec(first.body)?.[1];
+			expect(older).toBeDefined();
+			expect((await get(older ?? "")).body).toContain("person-00");
 		});
 	});
 });

@@ -2,10 +2,12 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_ENABLED_EVENTS } from "../config/events.js";
 import { encryptSecret, parseMasterKey } from "../crypto/secrets.js";
 import { createDb, type DbHandle, migrate } from "./index.js";
+import type { DeliveryOutcome } from "./types.js";
 
 describe("delivery activity", () => {
 	let dir: string;
@@ -36,36 +38,77 @@ describe("delivery activity", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	it("returns one fixed-width bucket per day, oldest first", async () => {
-		await db.repository.tryRecordDelivery("d1", "track-one");
-		await db.repository.tryRecordDelivery("d2", "track-one");
-		await db.repository.tryRecordDelivery("d3", "track-two");
+	let sequence = 0;
+	const log = (trackingId: string, outcome: DeliveryOutcome, daysAgo = 0) => {
+		const deliveryId = `d${sequence++}`;
+		return db.repository
+			.recordDeliveryLog({
+				trackingId,
+				deliveryId,
+				event: "push",
+				action: null,
+				outcome,
+				detail: null,
+			})
+			.then(() => {
+				if (daysAgo === 0) return;
+				const raw = new Database(join(dir, "test.db"));
+				raw
+					.prepare("UPDATE delivery_log SET created_at = ? WHERE delivery_id = ?")
+					.run(Date.now() - daysAgo * 86_400_000, deliveryId);
+				raw.close();
+			});
+	};
+	const NOTHING = { posted: 0, skipped: 0, failed: 0, ping: 0 };
 
-		const activity = await db.repository.activityByDay(["track-one", "track-two"], 7);
-		const one = activity.get("track-one");
-		const two = activity.get("track-two");
+	it("returns one entry per day, oldest first, split by what became of it", async () => {
+		await log("track-one", "delivered");
+		await log("track-one", "delivered");
+		await log("track-one", "failed");
+		await log("track-one", "bad_channel");
+		await log("track-one", "ping");
+		await log("track-one", "delivered", 2);
+		for (const outcome of [
+			"filtered",
+			"disabled",
+			"paused",
+			"no_message",
+			"unsupported",
+		] as const) {
+			await log("track-two", outcome);
+		}
 
-		expect(one).toHaveLength(7);
-		expect(two).toHaveLength(7);
-		// Everything just written lands in today's bucket, which is last.
-		expect(one?.[6]).toBe(2);
-		expect(two?.[6]).toBe(1);
-		expect(one?.slice(0, 6)).toEqual([0, 0, 0, 0, 0, 0]);
+		const days = await db.repository.outcomesByDay(["track-one", "track-two"], 7);
+		expect(days.get("track-one")).toEqual([
+			NOTHING,
+			NOTHING,
+			NOTHING,
+			NOTHING,
+			{ ...NOTHING, posted: 1 },
+			NOTHING,
+			{ posted: 2, skipped: 0, failed: 2, ping: 1 },
+		]);
+		expect(days.get("track-two")?.at(-1)).toEqual({ ...NOTHING, skipped: 5 });
 	});
 
-	it("zero-fills a repository with no deliveries", async () => {
-		const activity = await db.repository.activityByDay(["track-one"], 7);
-		expect(activity.get("track-one")).toEqual([0, 0, 0, 0, 0, 0, 0]);
+	it("leaves out days before the first one asked for", async () => {
+		await log("track-one", "delivered", 7);
+		const days = await db.repository.outcomesByDay(["track-one"], 7);
+		expect(days.get("track-one")).toEqual(Array.from({ length: 7 }, () => NOTHING));
 	});
 
-	it("returns an empty map for no tracking ids", async () => {
-		expect((await db.repository.activityByDay([], 7)).size).toBe(0);
+	it("counts a failure even though its delivery may be sent again", async () => {
+		// The ledger forgets a failed delivery so "Redeliver" works; the chart used to
+		// be drawn from it and so never showed one.
+		await db.repository.tryRecordDelivery("gone", "track-one");
+		await db.repository.releaseDelivery("gone");
+		await log("track-one", "failed");
+		const days = await db.repository.outcomesByDay(["track-one"], 7);
+		expect(days.get("track-one")?.at(-1)?.failed).toBe(1);
 	});
 
-	it("never mixes one repository's deliveries into another", async () => {
-		for (let i = 0; i < 5; i++) await db.repository.tryRecordDelivery(`x${i}`, "track-one");
-		const activity = await db.repository.activityByDay(["track-one", "track-two"], 7);
-		expect(activity.get("track-one")?.reduce((a, b) => a + b, 0)).toBe(5);
-		expect(activity.get("track-two")?.reduce((a, b) => a + b, 0)).toBe(0);
+	it("returns nothing for no repositories or no days", async () => {
+		expect((await db.repository.outcomesByDay([], 7)).size).toBe(0);
+		expect((await db.repository.outcomesByDay(["track-one"], 0)).size).toBe(0);
 	});
 });

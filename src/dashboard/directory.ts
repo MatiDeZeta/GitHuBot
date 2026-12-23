@@ -1,10 +1,13 @@
 import { ChannelType, type Client, type GuildMember, PermissionFlagsBits } from "discord.js";
+import { fetchVisibleChannel, isObfuscated, missingPermissions } from "../delivery/permissions.js";
 
 export interface DirectoryChannel {
 	id: string;
 	name: string;
 	/** Forum and media channels get a thread per event rather than a message. */
 	kind: "text" | "announcement" | "forum" | "thread";
+	/** False when the bot can see the channel but not send in it. */
+	canPost: boolean;
 }
 
 export interface DirectoryRole {
@@ -17,6 +20,8 @@ export interface GuildDirectory {
 	available: boolean;
 	channels: DirectoryChannel[];
 	roles: DirectoryRole[];
+	/** Whether the server has channels the bot cannot see, and so cannot list. */
+	hasHidden: boolean;
 }
 
 const KINDS: Partial<Record<ChannelType, DirectoryChannel["kind"]>> = {
@@ -29,7 +34,7 @@ const KINDS: Partial<Record<ChannelType, DirectoryChannel["kind"]>> = {
 	[ChannelType.AnnouncementThread]: "thread",
 };
 
-const EMPTY: GuildDirectory = { available: false, channels: [], roles: [] };
+const EMPTY: GuildDirectory = { available: false, channels: [], roles: [], hasHidden: false };
 
 /**
  * Manage Server does not let someone see a private channel, so neither may the
@@ -50,6 +55,70 @@ function visibleTo(channel: unknown, viewer: GuildMember | null | undefined): bo
 	return permissions?.has(PermissionFlagsBits.ViewChannel) ?? false;
 }
 
+/** What the bot is missing to post in a channel; empty when unknown, as at startup. */
+function missingFor(client: Client, channel: unknown): string[] {
+	const { permissionsFor, type } = channel as { permissionsFor?: unknown; type: ChannelType };
+	if (!client.user || typeof permissionsFor !== "function") return [];
+	const granted = permissionsFor.call(channel, client.user);
+	return granted ? missingPermissions(granted, type) : [];
+}
+
+export interface ChannelStatus {
+	/** Null when there is no name the signed-in member may be shown. */
+	name: string | null;
+	/** Why a message to it would not arrive, or null while nothing is known to be wrong. */
+	problem: "hidden" | "deleted" | "read-only" | null;
+}
+
+/**
+ * "It is gone" and "the bot may not see it" are answered over HTTP, and a page that
+ * refreshes itself would ask again every few seconds. Neither answer names the
+ * channel, so it can be shared between viewers.
+ */
+const UNREACHABLE_TTL_MS = 30_000;
+const unreachable = new Map<string, { status: ChannelStatus; until: number }>();
+
+/**
+ * The state of a channel a repository already posts to, so trouble shows before a
+ * delivery fails. The name is withheld from a member who cannot view the channel in
+ * Discord, for the same reason the pickers leave it out.
+ */
+export async function channelStatus(
+	client: Client,
+	channelId: string,
+	viewer?: GuildMember | null,
+): Promise<ChannelStatus> {
+	let channel: unknown = client.channels.cache?.get(channelId);
+	if (!channel) {
+		const known = unreachable.get(channelId);
+		if (known && known.until > Date.now()) return known.status;
+		unreachable.delete(channelId);
+		try {
+			channel = await client.channels.fetch(channelId);
+		} catch (err) {
+			// 10003 is "unknown channel", 50001 "missing access". Anything else is an
+			// outage, which says nothing about the channel.
+			const code = (err as { code?: unknown }).code;
+			const status: ChannelStatus = {
+				name: null,
+				problem: code === 10003 ? "deleted" : code === 50001 ? "hidden" : null,
+			};
+			if (unreachable.size >= MAX_CACHED) unreachable.clear();
+			unreachable.set(channelId, { status, until: Date.now() + UNREACHABLE_TTL_MS });
+			return status;
+		}
+	}
+	if (!channel) return { name: null, problem: "deleted" };
+	if (isObfuscated(channel)) return { name: null, problem: "hidden" };
+
+	const { name } = channel as { name?: unknown };
+	const missing = missingFor(client, channel);
+	return {
+		name: typeof name === "string" && visibleTo(channel, viewer) ? name : null,
+		problem: missing.includes("ViewChannel") ? "hidden" : missing.length > 0 ? "read-only" : null,
+	};
+}
+
 /**
  * The channels and roles the dashboard offers in its pickers, read from the
  * gateway cache the bot already keeps — no extra Discord request per page.
@@ -63,15 +132,21 @@ export function guildDirectory(
 	const guild = client.guilds?.cache?.get(guildId);
 	if (!guild) return EMPTY;
 
+	let hasHidden = false;
 	const channels: (DirectoryChannel & { position: number })[] = [];
 	for (const channel of guild.channels.cache.values()) {
 		const kind = KINDS[channel.type];
 		if (!kind) continue;
+		if (isObfuscated(channel)) {
+			hasHidden = true;
+			continue;
+		}
 		if (!visibleTo(channel, viewer)) continue;
 		channels.push({
 			id: channel.id,
 			name: channel.name,
 			kind,
+			canPost: missingFor(client, channel).length === 0,
 			position: "rawPosition" in channel ? channel.rawPosition : Number.MAX_SAFE_INTEGER,
 		});
 	}
@@ -87,6 +162,7 @@ export function guildDirectory(
 		available: true,
 		channels: channels.map(({ position: _position, ...channel }) => channel),
 		roles,
+		hasHidden,
 	};
 }
 
@@ -102,7 +178,7 @@ export async function channelInGuild(
 	viewer?: GuildMember | null,
 ): Promise<boolean> {
 	if (!/^\d{17,20}$/.test(channelId)) return false;
-	const channel = await client.channels.fetch(channelId).catch(() => null);
+	const channel = await fetchVisibleChannel(client, channelId);
 	if (!channel || !("guildId" in channel) || channel.guildId !== guildId) return false;
 	if (KINDS[channel.type] === undefined) return false;
 	return visibleTo(channel, viewer);
@@ -174,4 +250,5 @@ async function lookUp(client: Client, guildId: string, userId: string): Promise<
 
 export function resetPermissionCache(): void {
 	verified.clear();
+	unreachable.clear();
 }

@@ -5,6 +5,63 @@ All notable changes to GitHuBot are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] — 2026-12-23
+
+A redesigned dashboard, messages that fold, and support for what Discord changed in
+late 2026. No migrations and no new environment variables.
+
+### Added
+
+- **Long messages fold.** The commits past the eighth, and release notes that were cut
+  short, go into a part readers can open, using the Collapsible component Discord
+  released on 17 December 2026. If Discord ever refuses a message that has one, it is
+  sent again without it.
+- **The dashboard says whether it is working, in one sentence**, and lists what needs
+  attention with the action that fixes it. Each repository shows the way from GitHub to
+  Discord and where it breaks.
+- **"Not connected" is a state of its own.** A repository GitHub had never delivered to
+  looked healthy; it now shows the remaining setup steps until the first delivery.
+- **A channel problem shows before a delivery fails on it**: deleted, not visible to the
+  bot, or visible but read-only.
+- Deliveries can be filtered by event and repository as well as outcome, the change
+  history has pages, and event types can be searched.
+- A light or dark theme can be chosen in the account menu instead of following the system.
+- Changes that are not saved yet are pointed out, and leaving the page asks first.
+
+### Changed
+
+- The activity chart shows posted, skipped and failed deliveries, with the same numbers
+  as a table. It used to be drawn from a list that forgets failed deliveries, so it never
+  showed one.
+- Discord's error messages are explained in terms of what to change.
+- On a phone the navigation is at the bottom and the delivery log no longer scrolls
+  sideways.
+- Unknown addresses, rate limiting and errors under `/dashboard` answer with a page
+  instead of JSON.
+
+### Fixed
+
+- **Channels Discord hides from the bot no longer appear as `#___hidden___`.** Since 16
+  November 2026 Discord sends a placeholder, with made-up permissions, for every channel a
+  bot cannot view. They were offered in the pickers, and the permission check trusted
+  them. They are now recognized, and asked for again before a delivery gives up on one.
+- **A commit link could be cut in half.** With a long repository name, eight commits do
+  not fit in the message; the last was dropped and its link shown as raw text. Commits
+  that do not fit now go into the fold.
+- Cancelling the Discord sign-in returned an error page.
+- On Postgres, a server whose clock is set east of UTC showed every day of the activity
+  chart one day early, so today was always empty.
+
+### Security
+
+- **The dashboard sign-in uses PKCE**, and refuses a redirect that names an issuer other
+  than Discord. Discord has sent the issuer since 14 October 2026.
+- **Trusted Types are enforced on every dashboard page.** The browser refuses any attempt
+  by the page's script to turn a string into markup; the script no longer does so.
+- **The dashboard no longer names a private channel** to someone with Manage Server who
+  cannot see that channel in Discord.
+- **`fastify` 5.12.10** (GHSA-7qrp-hgc9-5878).
+
 ## [1.5.4] — 2026-12-17
 
 A security release for dependencies and the Docker image. No code changes, no
@@ -673,7 +730,9 @@ verified byte-identical to `@esbuild/linux-x64`. Then hardened the pipeline:
   Components V2 changelog messages, AES-256-GCM encrypted webhook secrets,
   signature verification, delivery deduplication, SQLite and Postgres support.
 
-[Unreleased]: https://github.com/MatiDeZeta/GitHuBot/compare/v1.5.3...HEAD
+[Unreleased]: https://github.com/MatiDeZeta/GitHuBot/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/MatiDeZeta/GitHuBot/releases/tag/v1.6.0
+[1.5.4]: https://github.com/MatiDeZeta/GitHuBot/releases/tag/v1.5.4
 [1.5.3]: https://github.com/MatiDeZeta/GitHuBot/releases/tag/v1.5.3
 [1.5.2]: https://github.com/MatiDeZeta/GitHuBot/releases/tag/v1.5.2
 [1.5.1]: https://github.com/MatiDeZeta/GitHuBot/releases/tag/v1.5.1

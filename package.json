@@ -1,6 +1,6 @@
 {
 	"name": "githubot",
-	"version": "1.5.4",
+	"version": "1.6.0",
 	"description": "Beautiful Discord changelog messages for GitHub activity — zero GitHub credentials required",
 	"type": "module",
 	"private": true,
@@ -30,7 +30,7 @@
 		"better-sqlite3": "^13.2.0",
 		"discord.js": "^14.28.1",
 		"drizzle-orm": "^0.45.4",
-		"fastify": "^5.12.9",
+		"fastify": "^5.12.10",
 		"pino": "^10.4.0",
 		"pino-pretty": "^13.2.0",
 		"postgres": "^3.4.11",

@@ -1,8 +1,10 @@
 import {
 	ActionRowBuilder,
+	type APICollapsibleComponent,
 	type APIMessageTopLevelComponent,
 	ButtonBuilder,
 	ButtonStyle,
+	ComponentType,
 	ContainerBuilder,
 	type JSONEncodable,
 	MediaGalleryBuilder,
@@ -84,6 +86,21 @@ export function container(accent: number): ContainerBuilder {
 	return new ContainerBuilder().setAccentColor(accent);
 }
 
+/**
+ * A fold the reader opens in place, released by Discord on 17 December 2026. Plain
+ * JSON because discord.js has no builder for it yet; a container only ever calls
+ * `toJSON` on what it holds.
+ */
+export function addCollapsible(target: ContainerBuilder, label: string, content: string): void {
+	const collapsible: JSONEncodable<APICollapsibleComponent> = {
+		toJSON: () => ({
+			type: ComponentType.Collapsible,
+			items: [{ label: truncate(label, 100), components: [text(content).toJSON()] }],
+		}),
+	};
+	target.components.push(collapsible as unknown as ContainerBuilder["components"][number]);
+}
+
 export function buildMessage(parts: V2Component[]): FormattedMessage {
 	return {
 		components: parts,
@@ -100,6 +117,25 @@ export function truncate(value: string, max: number): string {
 	if (value.length <= max) return value;
 	if (max <= 1) return value.slice(0, max);
 	return `${value.slice(0, max - 1)}…`;
+}
+
+/**
+ * As many whole lines as fit. Cutting through one could split a link or a code span,
+ * and an unclosed fence would swallow whatever follows it.
+ */
+export function fitLines(value: string, max: number): string {
+	if (value.length <= max) return value;
+	const kept: string[] = [];
+	let used = 2;
+	for (const line of value.split("\n")) {
+		if (used + line.length + 1 > max) break;
+		kept.push(line);
+		used += line.length + 1;
+	}
+	if (kept.length === 0) return "";
+	const fences = kept.filter((line) => /^(?:> )?```/.test(line));
+	if (fences.length % 2 === 1) kept.push(fences[0]?.startsWith("> ") ? "> ```" : "```");
+	return [...kept, "…"].join("\n");
 }
 
 /** Collapses a multi-line body into a single line, for compact mode. */

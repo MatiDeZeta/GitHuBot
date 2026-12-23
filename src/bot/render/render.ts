@@ -1,11 +1,13 @@
 import type { ButtonBuilder } from "discord.js";
-import { type AppLocale, resolveText, t } from "../../i18n/index.js";
+import { type AppLocale, type I18nText, resolveText, t } from "../../i18n/index.js";
 import {
+	addCollapsible,
 	buildMessage,
 	container,
 	escapeMarkdown,
 	type FormattedMessage,
 	firstLine,
+	fitLines,
 	linkButton,
 	MAX_ROW_BUTTONS,
 	MAX_TEXT_CHARS,
@@ -33,9 +35,20 @@ export interface RenderOptions {
 const HEADER_BUDGET = 400;
 const BODY_BUDGET = 1400;
 const FIELDS_BUDGET = 1200;
+const FOLD_BUDGET = 2400;
 const COMPACT_BODY_BUDGET = 220;
+/** Left free of the message cap for the mention line that may be put above the card. */
+const MENTION_RESERVE = 200;
 
-export function renderTemplate(tpl: EventTemplate, opts: RenderOptions): FormattedMessage {
+/**
+ * `fold: false` leaves out the collapsible part, for the one retry after Discord
+ * refuses a message that had it.
+ */
+export function renderTemplate(
+	tpl: EventTemplate,
+	opts: RenderOptions,
+	{ fold = true }: { fold?: boolean } = {},
+): FormattedMessage {
 	const accent = resolveAccent(tpl.accent, {
 		theme: opts.theme,
 		language: tpl.language,
@@ -49,7 +62,7 @@ export function renderTemplate(tpl: EventTemplate, opts: RenderOptions): Formatt
 	if (opts.mode === "compact") {
 		return renderCompact(c, tpl, opts, { glyph, title, subtitle, repoLink });
 	}
-	return renderDetailed(c, tpl, opts, { glyph, title, subtitle, repoLink });
+	return renderDetailed(c, tpl, opts, { glyph, title, subtitle, repoLink }, fold);
 }
 
 interface HeaderParts {
@@ -64,6 +77,7 @@ function renderDetailed(
 	tpl: EventTemplate,
 	opts: RenderOptions,
 	parts: HeaderParts,
+	fold: boolean,
 ): FormattedMessage {
 	const headerLines: string[] = [`### ${parts.glyph} ${parts.title}`, parts.repoLink];
 	if (parts.subtitle) headerLines[1] = `${parts.repoLink} · ${parts.subtitle}`;
@@ -93,18 +107,40 @@ function renderDetailed(
 	const badge = badgeText(tpl, opts.locale);
 	if (badge) addBlock(truncate(badge, HEADER_BUDGET));
 
-	const body = bodyText(tpl, opts.locale);
-	if (body) {
-		const rendered = truncate(body, Math.min(BODY_BUDGET, Math.max(remaining - 200, 0)));
-		if (rendered) addBlock(rendered);
-	}
-
 	const fieldLines = (tpl.fields ?? [])
 		.map(
 			(field) =>
 				`**${resolveText(opts.locale, field.label)}:** ${resolveText(opts.locale, field.value)}`,
 		)
 		.filter((line) => line.length > 0);
+
+	const more = fold ? tpl.more : undefined;
+	const bodyLines = [tpl.body ?? []].flat();
+	if (!more && tpl.more?.standIn) bodyLines.push(tpl.more.standIn);
+	const body = joinLines(bodyLines, opts.locale);
+	if (body) {
+		const room = Math.min(BODY_BUDGET, Math.max(remaining - 200, 0));
+		// A list is made of whole lines, and half of one can be half a link.
+		const rendered = (bodyLines.length > 1 && fitLines(body, room)) || truncate(body, room);
+		if (rendered) addBlock(rendered);
+	}
+
+	if (more) {
+		const label = resolveText(opts.locale, more.label);
+		const room =
+			remaining -
+			Math.min(FIELDS_BUDGET, fieldLines.join("\n").length) -
+			label.length -
+			MENTION_RESERVE;
+		const content = fitLines(
+			joinLines([more.body].flat(), opts.locale) ?? "",
+			Math.min(FOLD_BUDGET, Math.max(room, 0)),
+		);
+		if (content) {
+			addCollapsible(c, label, content);
+			remaining -= content.length + label.length;
+		}
+	}
 
 	if (fieldLines.length > 0) {
 		const rendered = truncate(
@@ -142,7 +178,7 @@ function renderCompact(
 	const head = `${parts.glyph} **${parts.title}** · ${parts.repoLink}`;
 	const lines = [truncate(head, HEADER_BUDGET)];
 
-	const body = bodyText(tpl, opts.locale);
+	const body = joinLines([tpl.body ?? []].flat(), opts.locale);
 	const detail = [badgeText(tpl, opts.locale), parts.subtitle, body ? firstLine(body) : undefined]
 		.filter((value): value is string => Boolean(value && value.length > 0))
 		.join(" — ");
@@ -172,9 +208,7 @@ function badgeText(tpl: EventTemplate, locale: AppLocale): string | undefined {
 	return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
-function bodyText(tpl: EventTemplate, locale: AppLocale): string | undefined {
-	if (tpl.body === undefined) return undefined;
-	const lines = Array.isArray(tpl.body) ? tpl.body : [tpl.body];
+function joinLines(lines: I18nText[], locale: AppLocale): string | undefined {
 	const text = lines
 		.map((line) => resolveText(locale, line))
 		.join("\n")
